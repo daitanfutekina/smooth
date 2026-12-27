@@ -163,6 +163,7 @@ pub struct App {
     pub to: Services,
     pub screens: Vec<Overlay>,
     pub shown: Shown,
+    jump_list_ticket: u64,
     pub dirty: u32,
     timers: Vec<(Tick, Instant)>,
     pub unsaved: Unsaved,
@@ -288,6 +289,7 @@ impl App {
             to,
             screens: vec![],
             shown: Shown::default(),
+            jump_list_ticket: 0,
             dirty: topic::ALL,
             timers: vec![],
             unsaved: Unsaved::default(),
@@ -999,6 +1001,13 @@ impl App {
             Msg::Notes(e) => self.notes(e),
             Msg::Tray(e) => self.tray(e),
             Msg::Desktops(ticket, reply) => self.desktops_answered(ticket, reply),
+            Msg::JumpList(ticket, actions) => {
+                if self.jump_list_ticket == ticket && self.shown.menu.is_some() {
+                    self.st.jump_actions = actions;
+                    self.focus = None;
+                    self.dirty |= topic::VIEW;
+                }
+            }
             Msg::Windows(wins::Change::List) => self.after(Tick::Windows, 40),
             Msg::Windows(wins::Change::Foreground) => {
                 self.tray_foreground(false);
@@ -1814,6 +1823,7 @@ impl App {
     pub fn close_menu(&mut self) {
         if self.shown.menu.take().is_some() {
             self.focus = None;
+            self.st.jump_actions.clear();
             self.dirty |= topic::VIEW;
         }
     }
@@ -1822,6 +1832,18 @@ impl App {
         self.shown.tip = None;
         self.cancel(Tick::Tip);
         self.focus = None;
+        self.jump_list_ticket += 1;
+        self.st.jump_actions.clear();
+        if let What::Menu(Menu::App(id) | Menu::StartApp(id)) = &what {
+            if !id.starts_with("steam:") {
+                let mut ids = vec![id.clone()];
+                let wins = self.st.wins.iter().filter(|w| self.st.owner.get(&w.hwnd) == Some(id));
+                ids.extend(wins.clone().map(|w| w.aumid.clone()));
+                ids.extend(self.st.app(id).map(|app| app.target.clone()));
+                ids.extend(wins.map(|w| w.exe.clone()));
+                jobs::jump_list(&self.link, self.jump_list_ticket, ids);
+            }
+        }
         self.shown.menu = Some(Panel { what, monitor, from: rect(x, y, 0.0, 0.0) });
         self.dirty |= topic::VIEW;
         if !self.run.hands_off {

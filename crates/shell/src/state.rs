@@ -163,6 +163,7 @@ pub enum Act {
     Launch(String),
     Admin(String),
     NewWindow(String),
+    Jump(os::jump_list::Action),
     Pin(String),
     Unpin(String),
     StartPin(String, bool),
@@ -370,6 +371,7 @@ pub struct State {
     pub active: isize,
     pub attention: HashSet<isize>,
     pub tasks: Vec<Task>,
+    pub jump_actions: Vec<os::jump_list::Action>,
     pub order: Vec<String>,
     pub taskbar_pins: Vec<String>,
     /// The same pins as Windows keeps them.
@@ -463,6 +465,7 @@ impl State {
             attention: Default::default(),
             agents: None,
             tasks: vec![],
+            jump_actions: vec![],
             order: vec![],
             taskbar_pins: vec![],
             shortcuts: vec![],

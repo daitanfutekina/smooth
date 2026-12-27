@@ -74,6 +74,12 @@ impl App {
             Act::Launch(id) => self.launch(id, false),
             Act::Admin(id) => self.launch(id, true),
             Act::NewWindow(id) => self.launch(id, false),
+            Act::Jump(action) => {
+                self.close(false);
+                if !action.open() {
+                    self.say(&action.title, tr("That did not work"));
+                }
+            }
             Act::Pin(id) => {
                 let mut v = self.st.pins().to_vec();
                 if !v.contains(&id) {

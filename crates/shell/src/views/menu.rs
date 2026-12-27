@@ -4,9 +4,9 @@ use crate::state::*;
 use crate::ui::*;
 use smooth_compose::painter::Shared;
 use smooth_core::i18n::tr;
-use smooth_core::rect;
 use smooth_core::removal::{self, Remove};
 use smooth_core::stash::StashKind;
+use smooth_core::{rect, Rect};
 
 struct Item {
     glyph: char,
@@ -32,13 +32,20 @@ pub fn question(st: &State, id: &str) -> String {
 fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
     let i = |glyph, label: &str, act| Some(Item { glyph, label: label.into(), act, bad: false });
     let bad = |glyph, label: &str, act| Some(Item { glyph, label: label.into(), act, bad: true });
+    let jump = || {
+        let mut task_items = st.jump_actions.iter().map(|action| i(g::WINDOW, &action.title, Act::Jump(action.clone()))).collect::<Vec<_>>();
+        if !task_items.is_empty() {
+            task_items.push(None);
+        }
+        task_items
+    };
     match m {
         Menu::App(id) => {
             let t = st.tasks.iter().find(|t| t.id == *id);
             let windows = st.windows_on(id, monitor).len();
             let open = windows > 0;
             let game = id.starts_with("steam:");
-            let mut v = vec![];
+            let mut v = jump();
             if open && !game {
                 v.push(i(g::ADD, tr("New window"), Act::NewWindow(id.clone())));
             } else if !open {
@@ -68,7 +75,8 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
         }
         Menu::StartApp(id) => {
             let [run, pins, gone] = search::with_app(st, id);
-            let mut v = vec![i(g::WINDOW, tr("Open"), Act::Launch(id.clone()))];
+            let mut v = jump();
+            v.push(i(g::WINDOW, tr("Open"), Act::Launch(id.clone())));
             v.extend(run.into_iter().map(|(glyph, label, act)| i(glyph, label, act)));
             v.push(None);
             v.extend(pins.into_iter().map(|(glyph, label, act)| i(glyph, label, act)));
@@ -171,13 +179,31 @@ pub fn size(st: &State, sh: &Shared, ctx: Ctx, m: &Menu) -> (f32, f32) {
     let v = items(st, ctx.monitor, m);
     let w = v.iter().flatten().map(|i| sh.measure(&i.label, 13.0, if i.glyph == QUESTION { 600 } else { 400 }, None).0 - if i.glyph == QUESTION { 28.0 } else { 0.0 });
     let w = w.fold(120.0, f32::max).min(320.0);
-    (w.ceil() + 68.0, v.iter().map(|i| if i.is_some() { ROW } else { GAP }).sum::<f32>() + 14.0)
+    (w.ceil() + 68.0, (height(&v) + 14.0).min(ctx.h - 24.0))
+}
+
+fn height(items: &[Option<Item>]) -> f32 {
+    items.iter().map(|i| if i.is_some() { ROW } else { GAP }).sum()
 }
 
 pub fn draw(ui: &mut Ui, m: &Menu) {
+    let a = ui.p.area().inset(7.0, 7.0);
+    let rows = items(ui.st, ui.ctx.monitor, m);
+    let h = height(&rows);
+    if h > a.h + 1.0 {
+        ui.out.body = Some((a, h));
+    } else {
+        draw_rows(ui, a, rows);
+    }
+}
+
+pub fn body(ui: &mut Ui, m: &Menu) {
+    draw_rows(ui, ui.p.area(), items(ui.st, ui.ctx.monitor, m));
+}
+
+fn draw_rows(ui: &mut Ui, mut a: Rect, rows: Vec<Option<Item>>) {
     let c = ui.c;
-    let mut a = ui.p.area().inset(7.0, 7.0);
-    for i in items(ui.st, ui.ctx.monitor, m) {
+    for i in rows {
         let Some(i) = i else {
             let r = a.cut_top(GAP);
             ui.p.fill(rect(r.x + 8.0, r.cy() - 0.5, r.w - 16.0, 1.0), 0.0, c.line);
@@ -205,10 +231,14 @@ mod tests {
     use super::*;
     use crate::desktops::{Entry, Request};
 
+    fn state() -> State {
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
+        State::new(Default::default(), look)
+    }
+
     #[test]
     fn desktop_menu_removes_the_selected_desktop_directly() {
-        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
-        let mut st = State::new(Default::default(), look);
+        let mut st = state();
         let [first, second] = [0, 1].map(winvd::get_desktop);
         st.overview.entries = vec![Entry { desktop: first, name: "Work".into(), active: true }, Entry { desktop: second, name: "Personal".into(), active: false }];
         let shown = items(&st, 0, &Menu::OverviewDesktop(second));
@@ -219,5 +249,26 @@ mod tests {
         let shown = items(&st, 0, &Menu::OverviewDesktop(first));
         assert_eq!(shown.len(), 1);
         assert!(matches!(shown[0].as_ref().unwrap().act, Act::EditDesktopName(target) if target == first));
+    }
+
+    #[test]
+    #[ignore = "requires Opera on the interactive Windows desktop"]
+    fn opera_private_window_is_available_from_both_app_menus() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        smooth_platform::util::thread("test jump list", move || {
+            let installed = smooth_platform::apps::installed().into_iter().find(|app| app.name.to_lowercase().contains("opera")).unwrap();
+            let actions = smooth_platform::jump_list::actions(&[installed.id.clone(), installed.target.clone()]);
+            tx.send((installed, actions)).unwrap();
+        });
+        let (app, actions) = rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+        let mut st = state();
+        let id = app.id.clone();
+        st.apps.push(app);
+        st.jump_actions = actions;
+        for menu in [Menu::App(id.clone()), Menu::StartApp(id)] {
+            let rows = items(&st, 0, &menu);
+            assert!(rows.iter().flatten().any(|item| matches!(&item.act, Act::Jump(action) if action.title == "New private window")));
+            assert!(rows.iter().flatten().any(|item| matches!(&item.act, Act::Launch(_))));
+        }
     }
 }

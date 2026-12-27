@@ -24,6 +24,7 @@ use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 pub enum Msg {
     Key(os::keys::Key),
     Desktops(u64, crate::desktops::Reply),
+    JumpList(u64, Vec<os::jump_list::Action>),
     Track(Option<os::media::Track>),
     Players(Vec<os::media::Player>),
     Levels([f32; os::audio::BANDS]),
@@ -285,6 +286,10 @@ pub fn describe(link: &Link, exe: String) {
         let name = os::wins::describe(&exe);
         link.send(Msg::Name(exe, name));
     });
+}
+pub fn jump_list(link: &Link, ticket: u64, ids: Vec<String>) {
+    let link = link.clone();
+    thread("jump list", move || link.send(Msg::JumpList(ticket, os::jump_list::actions(&ids))));
 }
 pub fn recent(link: &Link) {
     let link = link.clone();
