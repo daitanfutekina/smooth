@@ -820,7 +820,7 @@ impl App {
             Ev::Call(Call::Overview) => {
                 if self.panel() == Some(&What::Overview) {
                     self.close(true);
-                } else if !self.game {
+                } else {
                     self.open(What::Overview, Some(self.here()), None);
                 }
             }
@@ -1473,8 +1473,11 @@ impl App {
     /// Step aside on screens where something covers everything; respect the Start and switcher preferences in games.
     pub fn look_around(&mut self) {
         let foreground = wins::foreground();
-        // Start takes focus from the game. Keep checking the window it will return to.
-        let front = if self.game && self.panel().is_some() && self.before != 0 && self.screens.iter().any(|s| s.input == foreground) { self.before } else { foreground };
+        // Keep checking the window the panel took over from, even if the fullscreen
+        // notification arrives after the overview has already taken focus.
+        let return_focus = self.before != 0 && self.screens.iter().any(|s| s.input == foreground);
+        let looking_over_game = self.panel().is_some_and(|what| self.game || *what == What::Overview);
+        let front = if return_focus && looking_over_game { self.before } else { foreground };
         let mut covered: Vec<isize> = vec![];
         self.reached.clear();
         for s in &self.screens {
@@ -1496,17 +1499,7 @@ impl App {
         let front_is_shell_overlay = self.game && !front_is_game && wins::shell_overlay(front);
         let game = step_aside_game(self.st.cfg.games.step_aside, self.game, !covered.is_empty(), front_is_game, front_is_shell_overlay);
         if game != self.game {
-            self.game = game;
-            if game {
-                self.close(false);
-                self.take_keys();
-            } else {
-                self.take_over();
-            }
-            for s in &self.screens {
-                s.vanish(game);
-            }
-            self.dirty |= topic::CLOCK;
+            self.set_game_mode(game);
         }
         if let Some(m) = self.revealed {
             // Shown by the pointer at the edge; hidden again once the pointer is elsewhere.
@@ -1524,6 +1517,22 @@ impl App {
             self.close(false);
         }
         self.aside();
+    }
+    fn set_game_mode(&mut self, game: bool) {
+        self.game = game;
+        let overview = self.shown.panel.as_ref().filter(|p| p.what == What::Overview).map(|p| p.monitor);
+        if game {
+            if overview.is_none() {
+                self.close(false);
+            }
+            self.take_keys();
+        } else {
+            self.take_over();
+        }
+        for s in &self.screens {
+            s.vanish(game && overview != Some(s.m.id));
+        }
+        self.dirty |= topic::CLOCK;
     }
     /// Show as much of the bar on each screen as is wanted there.
     pub fn aside(&mut self) {
@@ -1672,7 +1681,8 @@ impl App {
             let button = bar.page.out.spots.iter().find(|b| matches!(&b.act, Act::Toggle(w) if w == target));
             Some(button.map_or(bar.rect, |b| b.r.offset(bar.rect.x, bar.rect.y)))
         });
-        if self.game && matches!(what, What::Start | What::Switcher) {
+        let overview = what == What::Overview;
+        if self.game && matches!(what, What::Start | What::Switcher | What::Overview) {
             if let Some(screen) = self.screen(monitor) {
                 screen.vanish(false);
             }
@@ -1695,17 +1705,24 @@ impl App {
         // A game can keep recentering the pointer until it loses foreground focus.
         let switcher = what == What::Switcher;
         if !self.run.hands_off && (!switcher || self.game || wins::fullscreen(wins::foreground()).is_some() || win::cursor_confined()) {
-            if let Some(h) = self.screen(monitor).map(|s| s.input) {
+            if let Some(screen) = self.screen(monitor) {
+                if overview {
+                    screen.raise();
+                }
+                let h = screen.input;
                 let front = wins::foreground();
+                let release_cursor = switcher || overview && (self.game || wins::fullscreen(front).is_some() || win::cursor_confined());
                 if front != h {
                     if !self.screens.iter().any(|s| s.input == front) {
                         self.before = front;
                     }
                     win::focus(h);
                 }
-                if switcher && wins::foreground() == h {
+                if release_cursor && wins::foreground() == h {
                     win::release_cursor();
-                    self.switch_cursor = Some(self.pointer());
+                    if switcher {
+                        self.switch_cursor = Some(self.pointer());
+                    }
                 }
             }
         }
@@ -2312,6 +2329,48 @@ fn active_levels(listening: bool, playing: bool, incoming: [f32; os::audio::BAND
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires a Windows desktop compositor and an isolated SMOOTH_HOME"]
+    fn overview_shortcuts_show_and_hide_the_game_mode_overlay() {
+        assert!(std::env::var_os("SMOOTH_HOME").is_some());
+        unsafe {
+            RoInitialize(RO_INIT_SINGLETHREADED).unwrap();
+            windows::Win32::System::Ole::OleInitialize(None).unwrap();
+        }
+        let _queue = unsafe {
+            CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA }).unwrap()
+        };
+        let mut app = App::new(Run { trial: true, hands_off: true, screens: 1 }).unwrap();
+        let monitor = app.here();
+        let input = util::hwnd(app.screen(monitor).unwrap().input);
+        let visible = || unsafe { IsWindowVisible(input).as_bool() };
+        app.covered.push(monitor);
+        app.set_game_mode(true);
+        app.settle();
+        assert!(!visible());
+
+        app.event(Ev::Call(Call::Overview));
+        app.settle();
+        assert_eq!(app.panel(), Some(&What::Overview));
+        let screen = app.screen(monitor).unwrap();
+        assert_eq!(screen.side, Side::Here);
+        assert!(visible() && screen.surface(Slot::Sheet).is_some());
+
+        app.event(Ev::Call(Call::OverviewDown));
+        app.settle();
+        assert!(app.panel().is_none() && !visible());
+
+        // Fullscreen can also be detected between opening and raising the overview.
+        app.set_game_mode(false);
+        app.event(Ev::Call(Call::Overview));
+        app.set_game_mode(true);
+        app.settle();
+        assert_eq!(app.panel(), Some(&What::Overview));
+        assert!(visible());
+        app.event(Ev::Call(Call::OverviewDown));
+        app.leave();
+    }
 
     #[test]
     fn step_aside_survives_native_start_menu_until_focus_leaves() {
