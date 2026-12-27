@@ -61,6 +61,13 @@ impl App {
                 }
             }
             Act::Close => self.close(true),
+            Act::Desktop(request) => self.desktop_request(request),
+            Act::EditDesktopName(desktop) => self.edit_desktop_name(desktop),
+            Act::CancelDesktopName => self.cancel_desktop_name(),
+            Act::OverviewPage(page) => {
+                self.st.overview.page = page;
+                self.dirty |= topic::VIEW;
+            }
 
             Act::App(id) => self.app(&id, at.monitor),
             Act::Windows(id) => self.open(What::Windows(id), Some(at.monitor), Some(at.from)),
@@ -533,6 +540,11 @@ impl App {
         };
         match f {
             Field::Search | Field::Filter | Field::Clips => {}
+            Field::DesktopName => {
+                if let Some(desktop) = self.st.overview.renaming.filter(|_| !text.is_empty()) {
+                    self.desktop_request(crate::desktops::Request::Rename(desktop, text));
+                }
+            }
             Field::Todo | Field::Agenda => {
                 let today = self.st.today();
                 // On another day's page a day has to be named only to mean a different one.

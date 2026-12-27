@@ -34,6 +34,7 @@ pub enum What {
     /// A new version, and what is new in it.
     Update,
     Switcher,
+    Overview,
     Quick(Quick),
     Widget(Island),
     Weather,
@@ -66,6 +67,7 @@ pub enum Menu {
     File(String),
     Bar,
     Power,
+    OverviewDesktop(winvd::Desktop),
     /// The languages to choose from.
     Language,
     Stash(u64),
@@ -112,6 +114,7 @@ pub enum Field {
     /// A file or address with limits.
     Limits,
     Name,
+    DesktopName,
     Font,
     Filter,
     /// The search in what was copied.
@@ -171,6 +174,10 @@ pub enum Act {
     EndTask(String),
     EndProcess(u32),
     Window(isize),
+    Desktop(crate::desktops::Request),
+    EditDesktopName(winvd::Desktop),
+    CancelDesktopName,
+    OverviewPage(usize),
     ShowDesktop,
     CloseWindow(isize),
     Media(os::media::Cmd),
@@ -429,6 +436,7 @@ pub struct State {
     pub screen_day: i64,
     pub wifi_ask: Option<String>,
     pub switch: Vec<isize>,
+    pub overview: crate::desktops::Overview,
     pub monitor: isize,
     /// The main one of the screens with a bar.
     pub main: isize,
@@ -510,6 +518,7 @@ impl State {
             screen_day: 0,
             wifi_ask: None,
             switch: vec![],
+            overview: Default::default(),
             monitor: 0,
             main: 0,
             claude_ready: false,

@@ -130,6 +130,7 @@ pub struct Services {
     pub power: Sender<power::Pick>,
     pub stats: Sender<StatsAsk>,
     pub clips: Sender<()>,
+    pub desktops: Sender<(u64, crate::desktops::Request)>,
     pub loader: Loader,
 }
 impl Services {
@@ -251,6 +252,7 @@ impl App {
         let look = util::system_look();
         win::register()?;
         let host = win::host()?;
+        win::overview_hotkey(host);
         let (link, rx) = Link::new(host);
         let gfx = Gfx::new()?;
         gfx.shared.set_family(&cfg.look.font);
@@ -272,6 +274,7 @@ impl App {
             power: power::schemes(link.post(Msg::Schemes)),
             stats: jobs::stats(&link),
             clips: jobs::clips(&link),
+            desktops: crate::desktops::worker(&link),
             loader: Loader::new(&link),
         };
         let mut a = App {
@@ -737,7 +740,7 @@ impl App {
                 // Clicking anywhere else closes what is open. If it is on another screen, the keyboard has only gone there.
                 let here = |p: &Option<Panel>| p.as_ref().is_some_and(|p| self.screen(p.monitor).is_none_or(|s| s.input == h));
                 // What is in the middle of the screen is a window of its own, and stays next to the others.
-                if !on && !self.soft && here(&self.shown.panel) && !self.panel().is_some_and(in_the_middle) {
+                if !on && !self.soft && here(&self.shown.panel) && self.panel().is_some_and(|p| *p == What::Overview || !in_the_middle(p)) {
                     self.close(false);
                 } else if !on {
                     if here(&self.shown.menu) {
@@ -812,6 +815,20 @@ impl App {
             }
             Ev::Call(Call::Quit) => self.quit(),
             Ev::Call(Call::Show) => self.open(What::Settings(Page::General), None, None),
+            Ev::Call(Call::Overview) => {
+                if self.panel() == Some(&What::Overview) {
+                    self.close(true);
+                } else if !self.game {
+                    self.open(What::Overview, Some(self.here()), None);
+                }
+            }
+            Ev::Call(Call::OverviewDown) => {
+                if self.panel() == Some(&What::Overview) {
+                    self.close(true);
+                } else {
+                    self.show_desktop();
+                }
+            }
             Ev::Drop(h, files, text) => self.dropped(h, files, text),
             Ev::Drag(h, at) => self.dragged(h, at),
             Ev::Ask(h, n, a) => self.asked(h, n, a),
@@ -981,6 +998,7 @@ impl App {
             }
             Msg::Notes(e) => self.notes(e),
             Msg::Tray(e) => self.tray(e),
+            Msg::Desktops(ticket, reply) => self.desktops_answered(ticket, reply),
             Msg::Windows(wins::Change::List) => self.after(Tick::Windows, 40),
             Msg::Windows(wins::Change::Foreground) => {
                 self.tray_foreground(false);
@@ -1512,7 +1530,8 @@ impl App {
                 self.after(Tick::Look, 400);
             }
             let s = &self.screens[n];
-            let panel = self.shown.panel.as_ref().filter(|p| p.monitor == id).map(|p| in_the_middle(&p.what));
+            let open = self.shown.panel.as_ref().filter(|p| p.monitor == id).map(|p| &p.what);
+            let panel = open.map(in_the_middle);
             let cargo = self.shown.cargo.as_ref().is_some_and(|c| s.concerns(c)) || self.taking.as_ref().is_some_and(|t| s.touches(t.size, t.at));
             let menu = self.shown.menu.as_ref().is_some_and(|p| p.monitor == id);
             // A screenshot preview can float above the pill while the other islands stay hidden.
@@ -1522,7 +1541,7 @@ impl App {
             let side = Side::of(Scene {
                 away,
                 revealed: self.revealed == Some(id),
-                used: panel == Some(false) && !shot || panel.is_none() && menu,
+                used: open == Some(&What::Overview) || panel == Some(false) && !shot || panel.is_none() && menu,
                 middle: panel == Some(true) || cargo || self.shown.picker.as_ref().is_some_and(|p| p.monitor == id),
                 news: pointed || shot || self.news(full),
             });
@@ -1695,6 +1714,10 @@ impl App {
         let watch = matches!(w, What::Quick(Quick::Sound));
         let _ = self.to.audio.send(audio::Cmd::Watch(watch));
         match w {
+            What::Overview => {
+                self.windows();
+                self.desktop_request(crate::desktops::Request::List);
+            }
             What::Start => {
                 self.st.drafts.insert(Field::Search, TextBox::default());
                 (self.st.results, self.st.selected) = (vec![], 0);
@@ -1753,6 +1776,9 @@ impl App {
         let Some(p) = self.shown.panel.take() else { return };
         if p.what == What::Switcher {
             self.clear_switch();
+        }
+        if p.what == What::Overview && self.st.overview.renaming.is_some() {
+            self.cancel_desktop_name();
         }
         self.commit_field();
         self.set_field(None);

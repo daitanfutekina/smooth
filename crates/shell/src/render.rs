@@ -151,6 +151,14 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             What::Home
         }
         "switcher" => What::Switcher,
+        "desktop-overview" => {
+            st.overview.entries = ["Work", "Personal", "Side projects"]
+                .into_iter()
+                .enumerate()
+                .map(|(i, name)| crate::desktops::Entry { desktop: winvd::get_desktop(i as u32), name: name.into(), active: i == 0 })
+                .collect();
+            What::Overview
+        }
         "windows" => What::Windows("Notes".into()),
         "media-preview" | "media-paused" => {
             let id = "MSEdge";

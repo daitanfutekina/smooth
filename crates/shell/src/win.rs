@@ -73,7 +73,12 @@ pub enum Ev {
 pub enum Call {
     Show = 1,
     Quit = 2,
+    Overview = 3,
+    OverviewDown = 4,
 }
+
+const OVERVIEW_HOTKEY: i32 = 1;
+const OVERVIEW_DOWN_HOTKEY: i32 = 2;
 
 thread_local! {
     static QUEUE: RefCell<VecDeque<Ev>> = const { RefCell::new(VecDeque::new()) };
@@ -242,6 +247,8 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 return DefWindowProcW(h, m, w, l);
             }
             WM_CLIPBOARDUPDATE => push(Ev::Clipboard),
+            WM_HOTKEY if w.0 == OVERVIEW_HOTKEY as usize => push(Ev::Call(Call::Overview)),
+            WM_HOTKEY if w.0 == OVERVIEW_DOWN_HOTKEY as usize => push(Ev::Call(Call::OverviewDown)),
             WM_SETTINGCHANGE => push(Ev::Settings(w.0 as u32)),
             WM_DISPLAYCHANGE | WM_DPICHANGED => push(Ev::Display),
             WM_POWERBROADCAST => match w.0 as u32 {
@@ -276,7 +283,11 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
             STRIP => push(Ev::Shell(4, 0)),
             _ if m == shell && shell != 0 => push(Ev::Shell(w.0 as u32, l.0)),
             _ if m == explorer && explorer != 0 => push(Ev::Explorer),
-            _ if m == call && call != 0 => push(Ev::Call(if w.0 == Call::Quit as usize { Call::Quit } else { Call::Show })),
+            _ if m == call && call != 0 => push(Ev::Call(match w.0 {
+                x if x == Call::Quit as usize => Call::Quit,
+                x if x == Call::Overview as usize => Call::Overview,
+                _ => Call::Show,
+            })),
             _ => return DefWindowProcW(h, m, w, l),
         }
         LRESULT(0)
@@ -316,6 +327,17 @@ pub fn host() -> Result<isize> {
         let _ = ChangeWindowMessageFilterEx(h, call_message(), MSGFLT_ALLOW, None);
         smooth_platform::clipboard::watch(id(h));
         Ok(id(h))
+    }
+}
+
+pub fn overview_hotkey(host: isize) {
+    unsafe {
+        let mods = MOD_CONTROL | MOD_ALT | MOD_SHIFT | MOD_NOREPEAT;
+        for (key, vk) in [(OVERVIEW_HOTKEY, VK_SPACE), (OVERVIEW_DOWN_HOTKEY, VK_DOWN)] {
+            if let Err(e) = RegisterHotKey(Some(hwnd(host)), key, mods, u32::from(vk.0)) {
+                eprintln!("Desktop overview shortcut: {e}");
+            }
+        }
     }
 }
 

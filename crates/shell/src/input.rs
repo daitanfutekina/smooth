@@ -647,6 +647,7 @@ impl App {
         match self.panel()? {
             What::Start => Some(Field::Search),
             What::Clips => Some(Field::Clips),
+            What::Overview if self.st.overview.renaming.is_some() => Some(Field::DesktopName),
             _ => None,
         }
     }
@@ -811,6 +812,7 @@ impl App {
                         self.forget_password();
                         self.dirty |= topic::VIEW;
                     }
+                    _ if self.st.overview.renaming.is_some() && self.panel() == Some(&What::Overview) => self.cancel_desktop_name(),
                     _ => self.close(true),
                 }
                 return;

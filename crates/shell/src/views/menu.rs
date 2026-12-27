@@ -83,6 +83,13 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
             let first = Item { glyph: QUESTION, label: question(st, id), act: Act::None, bad: false };
             vec![Some(first), None, bad(g::DELETE, tr("Uninstall"), Act::Uninstall(id.clone())), i(g::CLOSE, tr("Cancel"), Act::None)]
         }
+        Menu::OverviewDesktop(desktop) => {
+            let mut v = vec![i(g::EDIT, tr("Rename desktop"), Act::EditDesktopName(*desktop))];
+            if st.overview.entries.len() > 1 {
+                v.push(bad(g::DELETE, tr("Remove"), Act::Desktop(crate::desktops::Request::Remove(*desktop))));
+            }
+            v
+        }
         Menu::File(path) => {
             vec![i(g::WINDOW, tr("Open"), Act::Url(path.clone())), i(g::FOLDER, tr("Show in folder"), Act::Reveal(path.clone())), i(g::COPY, tr("Copy the path"), Act::Copy(path.clone()))]
         }
@@ -94,6 +101,7 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
             v.extend([
                 i(g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::General))),
                 i(g::APPS, tr("What is on the bar"), Act::Open(What::Settings(Page::Bar))),
+                i(g::SCREEN, tr("Desktop overview"), Act::Toggle(What::Overview)),
                 None,
                 i(g::SPEED, tr("Task Manager"), Act::Url("taskmgr.exe".into())),
                 i(g::RESTART, tr("Restart Explorer"), Act::RestartExplorer),
@@ -189,5 +197,27 @@ pub fn draw(ui: &mut Ui, m: &Menu) {
         }
         q.cut_left(12.0);
         ui.text(&i.label, q, 13.0, 400, col);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::desktops::{Entry, Request};
+
+    #[test]
+    fn desktop_menu_removes_the_selected_desktop_directly() {
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
+        let mut st = State::new(Default::default(), look);
+        let [first, second] = [0, 1].map(winvd::get_desktop);
+        st.overview.entries = vec![Entry { desktop: first, name: "Work".into(), active: true }, Entry { desktop: second, name: "Personal".into(), active: false }];
+        let shown = items(&st, 0, &Menu::OverviewDesktop(second));
+        assert_eq!(shown.len(), 2);
+        assert!(matches!(shown[1].as_ref().unwrap().act, Act::Desktop(Request::Remove(target)) if target == second));
+
+        st.overview.entries.truncate(1);
+        let shown = items(&st, 0, &Menu::OverviewDesktop(first));
+        assert_eq!(shown.len(), 1);
+        assert!(matches!(shown[0].as_ref().unwrap().act, Act::EditDesktopName(target) if target == first));
     }
 }
