@@ -341,28 +341,36 @@ pub fn overview_hotkey(host: isize) {
     }
 }
 
-/// A pair of windows for one screen: one covering it that shows things and lets every click through,
-/// and one invisible window sized tightly to its active region so fullscreen detectors (such as live
-/// wallpaper engines and Windows itself) do not mistake a focused panel for a fullscreen app.
-pub fn pair(x: i32, y: i32, w: i32, h: i32) -> Result<(isize, isize)> {
+/// The screen's visuals, input region, and click-through menu window.
+pub fn overlay_windows(x: i32, y: i32, w: i32, h: i32) -> Result<(isize, isize, isize)> {
     unsafe {
         let hi = GetModuleHandleW(None)?;
         let common = WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST;
-        let show = CreateWindowExW(common | WS_EX_TRANSPARENT | WS_EX_LAYERED, CLASS, w!(""), WS_POPUP, x, y, w, h, None, None, Some(hi.into()), None)?;
-        let _ = SetLayeredWindowAttributes(show, COLORREF(0), 255, LWA_ALPHA);
+        let visual = |owner| -> Result<HWND> {
+            let window = CreateWindowExW(common | WS_EX_TRANSPARENT | WS_EX_LAYERED, CLASS, w!(""), WS_POPUP, x, y, w, h, owner, None, Some(hi.into()), None)?;
+            let _ = SetLayeredWindowAttributes(window, COLORREF(0), 255, LWA_ALPHA);
+            Ok(window)
+        };
+        let show = visual(None)?;
+        // Keep the input window tightly fitted, so a focused panel does not look fullscreen.
         let input = CreateWindowExW(common, CLASS, &HSTRING::from(smooth_core::APP), WS_POPUP, x, y, 1, 1, None, None, Some(hi.into()), None).inspect_err(|_| destroy(id(show)))?;
         SetWindowRgn(input, Some(CreateRectRgn(0, 0, 0, 0)), false);
-        for h in [show, input] {
+        // The pictures use the top composition layer of show. The menu draws in its own popup.
+        let menu = visual(Some(show)).inspect_err(|_| {
+            destroy(id(input));
+            destroy(id(show));
+        })?;
+        for h in [show, input, menu] {
             // They cover the whole screen, but are not a program in full screen. Without this mark Windows takes them for one,
             // turns on "do not disturb" by itself, and notifications arrive without a sound.
             let _ = SetPropW(h, w!("NonRudeHWND"), Some(HANDLE(1 as _)));
             let on = BOOL(1);
             use windows::Win32::Graphics::Dwm::*;
             let _ = DwmSetWindowAttribute(h, DWMWA_USE_HOSTBACKDROPBRUSH, &on as *const _ as _, 4);
-            // Neither shows up in Win+Tab, and "show desktop" leaves them alone.
+            // They do not show up in Win+Tab, and "show desktop" leaves them alone.
             let _ = DwmSetWindowAttribute(h, DWMWA_EXCLUDED_FROM_PEEK, &on as *const _ as _, 4);
         }
-        Ok((id(show), id(input)))
+        Ok((id(show), id(input), id(menu)))
     }
 }
 /// Move and resize a window without activating or redrawing it.

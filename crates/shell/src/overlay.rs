@@ -1,4 +1,4 @@
-//! One screen: its two windows, the islands and whatever is open above them.
+//! One screen: its windows, the islands and whatever is open above them.
 use crate::clips::Flight;
 use crate::layout;
 use crate::state::*;
@@ -134,12 +134,15 @@ pub struct Overlay {
     pub ctx: Ctx,
     pub show: isize,
     pub input: isize,
+    menu_window: isize,
     pub input_bounds: (i32, i32, i32, i32),
     gfx: Rc<Gfx>,
     _target: DesktopWindowTarget,
+    _menu_target: DesktopWindowTarget,
     /// The islands, and what opens above them.
     bars: ContainerVisual,
     panels: ContainerVisual,
+    menus: ContainerVisual,
     touch: Touch,
     style: GlassStyle,
     wall: Option<Layer>,
@@ -179,19 +182,24 @@ pub struct Overlay {
 
 impl Overlay {
     pub fn new(gfx: &Rc<Gfx>, st: &State, m: &Monitor) -> Result<Overlay> {
-        let (show, input) = win::pair(m.x, m.y, m.w, m.h)?;
-        Self::inside(gfx, st, m, show, input).inspect_err(|_| {
+        let (show, input, menu_window) = win::overlay_windows(m.x, m.y, m.w, m.h)?;
+        Self::inside(gfx, st, m, show, input, menu_window).inspect_err(|_| {
+            win::destroy(menu_window);
             win::destroy(input);
             win::destroy(show);
         })
     }
-    fn inside(gfx: &Rc<Gfx>, st: &State, m: &Monitor, show: isize, input: isize) -> Result<Overlay> {
+    fn inside(gfx: &Rc<Gfx>, st: &State, m: &Monitor, show: isize, input: isize, menu_window: isize) -> Result<Overlay> {
         let scale = m.scale * st.cfg.general.size.factor();
         let c = &gfx.compositor;
         // Not the topmost layer: live pictures of windows go above it.
-        let target = unsafe { c.cast::<ICompositorDesktopInterop>()?.CreateDesktopWindowTarget(smooth_platform::util::hwnd(show), false)? };
+        let interop = c.cast::<ICompositorDesktopInterop>()?;
+        let target = unsafe { interop.CreateDesktopWindowTarget(smooth_platform::util::hwnd(show), false)? };
+        let menu_target = unsafe { interop.CreateDesktopWindowTarget(smooth_platform::util::hwnd(menu_window), false)? };
         let root = c.CreateContainerVisual()?;
         target.SetRoot(&root)?;
+        let menus = c.CreateContainerVisual()?;
+        menu_target.SetRoot(&menus)?;
         let (bars, panels) = (c.CreateContainerVisual()?, c.CreateContainerVisual()?);
         let glow = st.pal.accent;
         let touch = Touch::new(gfx, (620.0 * scale, 150.0 * scale), glow.alpha(0.55))?;
@@ -204,11 +212,14 @@ impl Overlay {
             scale,
             show,
             input,
+            menu_window,
             input_bounds: (0, 0, 1, 1),
             gfx: gfx.clone(),
             _target: target,
+            _menu_target: menu_target,
             bars,
             panels,
+            menus,
             touch,
             style: GlassStyle::new(gfx, Backdrop::Solid, scale, Self::shadow(st))?,
             wall: None,
@@ -431,7 +442,9 @@ impl Overlay {
                 (None, Some(p)) => {
                     let r = rect_of(&p);
                     let s = Surface::new(&cx, &self.style, size, &p.what, r, anchor)?;
-                    self.panels.Children()?.InsertAtTop(&s.glass.root)?;
+                    let menu = matches!(p.what, What::Menu(_));
+                    let layer = if menu { &self.menus } else { &self.panels };
+                    layer.Children()?.InsertAtTop(&s.glass.root)?;
                     let at = match &p.what {
                         What::Menu(_) => (p.from.x, p.from.y),
                         _ if anchor == (0.5, 0.5) => (r.cx(), r.cy()),
@@ -439,6 +452,11 @@ impl Overlay {
                     };
                     let time = if p.what == What::Switcher { motion.popover().mul_f32(0.6) } else { motion.popover() };
                     s.glass.pop_in((at.0 * self.scale, at.1 * self.scale), time)?;
+                    if menu {
+                        win::visible(self.menu_window, true);
+                        win::raise(self.menu_window);
+                        win::raise(self.input);
+                    }
                     *slot = Some(s);
                 }
                 (Some(_), None) => {
@@ -776,7 +794,13 @@ impl Overlay {
     fn wake(&mut self) {
         self.hide_at = None;
         win::visible(self.show, true);
+        self.raise_layers();
+    }
+    fn raise_layers(&self) {
         win::raise(self.show);
+        if self.menu.is_some() || self.leaving.iter().any(|(s, _)| matches!(s.what, What::Menu(_))) {
+            win::raise(self.menu_window);
+        }
         win::raise(self.input);
     }
     /// Leave the edge to what is full screen: neither the pointer nor clicks end up with us there.
@@ -885,6 +909,7 @@ impl Overlay {
         for s in self.bar.iter_mut().map(|b| &mut b.1).chain([&mut self.pop, &mut self.sheet, &mut self.menu, &mut self.tip, &mut self.cargo].into_iter().flatten()) {
             soon(s.tick(now));
         }
+        let mut menu_left = false;
         self.leaving.retain_mut(|(s, c)| {
             let t = s.tick(now);
             soon(t);
@@ -893,11 +918,18 @@ impl Overlay {
             if !keep {
                 let _ = match c {
                     Some(c) => self.bars.Children().and_then(|k| k.Remove(&c.visual)),
+                    None if matches!(s.what, What::Menu(_)) => {
+                        menu_left = true;
+                        self.menus.Children().and_then(|k| k.Remove(&s.glass.root))
+                    }
                     None => self.panels.Children().and_then(|k| k.Remove(&s.glass.root)),
                 };
             }
             keep
         });
+        if menu_left && self.menu.is_none() && !self.leaving.iter().any(|(s, _)| matches!(s.what, What::Menu(_))) {
+            win::visible(self.menu_window, false);
+        }
         if self.thumbs_at.is_some_and(|t| now >= t) {
             self.thumbs_at = None;
             self.thumbs_for.clear();
@@ -922,8 +954,7 @@ impl Overlay {
     }
     pub fn raise(&self) {
         if self.side != Side::Gone {
-            win::raise(self.show);
-            win::raise(self.input);
+            self.raise_layers();
         } else if !self.kept_off {
             win::raise(self.input);
         }
@@ -936,6 +967,7 @@ impl Drop for Overlay {
         self.strip = None;
         crate::uia::forget(self.input);
         crate::drop::refuse(self.input);
+        win::destroy(self.menu_window);
         win::destroy(self.input);
         win::destroy(self.show);
     }
@@ -967,6 +999,64 @@ fn plan_thumbs(list: &[(isize, Rect)], shown: bool, pending_at: Option<Instant>,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires an interactive Windows desktop compositor"]
+    fn context_menu_stays_above_live_thumbnails_and_passes_input() {
+        use smooth_platform::util::{hwnd, monitors};
+        use windows::Win32::Foundation::POINT;
+        use windows::Win32::System::WinRT::*;
+        use windows::Win32::UI::WindowsAndMessaging::*;
+
+        unsafe { RoInitialize(RO_INIT_SINGLETHREADED).unwrap() };
+        let _queue = unsafe {
+            CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA }).unwrap()
+        };
+        win::register().unwrap();
+        let monitor = monitors().into_iter().find(|m| m.primary).unwrap();
+        let source = unsafe {
+            let source = CreateWindowExW(WS_EX_TOOLWINDOW, w!("STATIC"), w!("Smooth thumbnail test"), WS_OVERLAPPEDWINDOW, monitor.x + 20, monitor.y + 20, 420, 240, None, None, None, None).unwrap();
+            let _ = ShowWindow(source, SW_SHOWNOACTIVATE);
+            source
+        };
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: false, animations: false, h24: true, language: "en", accent: None };
+        let mut st = State::new(Default::default(), look);
+        let h = source.0 as isize;
+        st.wins.push(smooth_platform::wins::Win { hwnd: h, title: "Thumbnail".into(), aumid: String::new(), exe: String::new(), pid: 1, minimized: false, monitor: monitor.id });
+        let gfx = Rc::new(Gfx::new().unwrap());
+        let mut overlay = Overlay::new(&gfx, &st, &monitor).unwrap();
+        let motion = Motion::default();
+        let mut shown = Shown { panel: Some(Panel { what: What::Overview, monitor: monitor.id, from: Rect::default() }), ..Default::default() };
+        overlay.refresh(&st, motion, &shown, views::topic::ALL).unwrap();
+        overlay.tick(Instant::now() + Duration::from_secs(1));
+        let thumbs = overlay.wanted_pictures();
+        assert!(overlay.thumbs.any(&thumbs));
+        let image = thumbs[0].1;
+        let k = overlay.scale;
+        shown.menu = Some(Panel { what: What::Menu(Menu::Window(h)), monitor: monitor.id, from: rect(image.x / k, image.y / k, 0.0, 0.0) });
+        overlay.refresh(&st, motion, &shown, views::topic::ALL).unwrap();
+        overlay.raise();
+
+        let menu = overlay.menu.as_ref().unwrap();
+        assert!(image.contains((menu.rect.x + 22.0) * k, (menu.rect.y + 22.0) * k));
+        assert!(overlay.thumbs.any(&thumbs));
+        let menu_window = hwnd(overlay.menu_window);
+        let above_preview = std::iter::successors(Some(hwnd(overlay.show)), |w| unsafe { GetWindow(*w, GW_HWNDPREV).ok().filter(|next| !next.is_invalid()) }).any(|w| w == menu_window);
+        assert!(unsafe { IsWindowVisible(menu_window).as_bool() }, "menu window is hidden");
+        assert!(above_preview, "menu window is below the thumbnail host");
+        let point = POINT { x: monitor.x + ((menu.rect.x + 22.0) * k) as i32, y: monitor.y + ((menu.rect.y + 22.0) * k) as i32 };
+        assert_eq!(unsafe { WindowFromPoint(point) }, hwnd(overlay.input));
+        assert!(matches!(overlay.hit(&st, menu.rect.x + 22.0, menu.rect.y + 22.0), Some((Slot::Menu, Some(_)))));
+
+        shown.menu = None;
+        overlay.refresh(&st, motion, &shown, views::topic::ALL).unwrap();
+        overlay.tick(Instant::now() + Duration::from_secs(1));
+        assert!(!unsafe { IsWindowVisible(menu_window).as_bool() });
+        assert!(overlay.thumbs.any(&thumbs));
+        drop(overlay);
+        unsafe { DestroyWindow(source).unwrap() };
+    }
+
     #[test]
     fn refreshes_do_not_starve_pending_window_previews() {
         let t0 = Instant::now();
