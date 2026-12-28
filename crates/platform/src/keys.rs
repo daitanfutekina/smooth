@@ -333,6 +333,11 @@ pub fn paste() {
         SendInput(&[press(VK_CONTROL, false), press(VK_V, false), press(VK_V, true), press(VK_CONTROL, true)], size_of::<INPUT>() as i32);
     }
 }
+/// Send the native Snap shortcut to the window that has the foreground.
+pub fn snap(right: bool) -> bool {
+    let arrow = if right { VK_RIGHT } else { VK_LEFT };
+    unsafe { SendInput(&[press(VK_LWIN, false), press(arrow, false), press(arrow, true), press(VK_LWIN, true)], size_of::<INPUT>() as i32) == 4 }
+}
 /// Is something held down that would turn Ctrl+V into something else, or Enter, which would repeat?
 pub fn busy() -> bool {
     [VK_LWIN, VK_RWIN, VK_SHIFT, VK_CONTROL, VK_MENU, VK_RETURN, VK_V].iter().any(|k| unsafe { GetAsyncKeyState(k.0 as i32) } < 0)

@@ -77,12 +77,20 @@ pub(super) fn window_tile(ui: &mut Ui, win: &Win, r: Rect, selected: Option<bool
     if let Some(on) = selected {
         s.role = Role::Radio(on);
         s.glow = None;
+    } else {
+        s.alt = Act::Open(What::Menu(Menu::Window(win.hwnd)));
     }
     let mut t = rect(r.x + 10.0, r.y + 5.0, r.w - 14.0, 22.0);
     ui.picture(&IconRef::App(id.clone()), t.cut_left(18.0).center(17.0, 17.0));
     t.cut_left(7.0);
     if let Some(number) = number {
         ui.center(&number.to_string(), t.cut_right(18.0), 11.0, 600, c.faint);
+    }
+    if selected.is_none() {
+        let x = t.cut_right(24.0);
+        let close = ui.icon_button(x, g::CLOSE, &format!("{} {}", tr("Close"), win.title), Act::CloseWindow(win.hwnd));
+        close.alt = Act::Open(What::Menu(Menu::Window(win.hwnd)));
+        t.cut_right(4.0);
     }
     ui.text(&win.title, t, 12.0, if on { 600 } else { 400 }, if selected == Some(false) { c.dim } else { c.text });
     let shot = rect(r.x + 7.0, r.y + 30.0, r.w - 14.0, r.h - 37.0);
@@ -97,6 +105,31 @@ pub(super) fn window_tile(ui: &mut Ui, win: &Win, r: Rect, selected: Option<bool
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overview_preview_exposes_a_separate_close_button_and_window_menu() {
+        use windows::Win32::System::WinRT::*;
+        let queue = DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA };
+        let _queue = unsafe { CreateDispatcherQueueController(queue) }.unwrap();
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
+        let st = State::new(Default::default(), look);
+        let win = Win { hwnd: 42, title: "Files".into(), aumid: String::new(), exe: String::new(), pid: 1, minimized: false, monitor: 0 };
+        let ctx = Ctx { apps: 0, monitor: 0, w: 1920.0, h: 1080.0 };
+        let gfx = smooth_compose::Gfx::new().unwrap();
+        gfx.offscreen(260, 180, 1.0, |p| {
+            p.inner(rect(0.0, 0.0, 260.0, 180.0), |p| {
+                let mut ui = Ui::new(p, &st, ctx);
+                window_tile(&mut ui, &win, rect(4.0, 4.0, 252.0, 172.0), None, None);
+                let [preview, close] = ui.out.spots.as_slice() else { panic!("Expected a preview and its close button") };
+                assert!(matches!(preview.act, Act::Window(42)));
+                assert!(matches!(preview.alt, Act::Open(What::Menu(Menu::Window(42)))));
+                assert!(matches!(close.act, Act::CloseWindow(42)));
+                assert!(close.r.right() <= preview.r.right() && close.r.bottom() <= ui.out.thumbs[0].1.y);
+            })
+        })
+        .unwrap();
+    }
+
     #[test]
     fn minimized_windows_have_a_picture_too() {
         use windows::Win32::System::WinRT::*;

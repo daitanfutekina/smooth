@@ -68,6 +68,8 @@ pub enum Menu {
     Bar,
     Power,
     OverviewDesktop(winvd::Desktop),
+    Window(isize),
+    MoveWindow(isize, Vec<(winvd::Desktop, String)>),
     /// The languages to choose from.
     Language,
     Stash(u64),
@@ -175,6 +177,7 @@ pub enum Act {
     EndTask(String),
     EndProcess(u32),
     Window(isize),
+    SnapWindow(isize, bool),
     Desktop(crate::desktops::Request),
     EditDesktopName(winvd::Desktop),
     CancelDesktopName,
@@ -372,6 +375,7 @@ pub struct State {
     pub attention: HashSet<isize>,
     pub tasks: Vec<Task>,
     pub jump_actions: Vec<os::jump_list::Action>,
+    pub window_options: crate::desktops::WindowOptions,
     pub order: Vec<String>,
     pub taskbar_pins: Vec<String>,
     /// The same pins as Windows keeps them.
@@ -466,6 +470,7 @@ impl State {
             agents: None,
             tasks: vec![],
             jump_actions: vec![],
+            window_options: Default::default(),
             order: vec![],
             taskbar_pins: vec![],
             shortcuts: vec![],

@@ -1,4 +1,5 @@
 //! Right-click menus.
+use crate::desktops::{Request, WindowEdit};
 use crate::search;
 use crate::state::*;
 use crate::ui::*;
@@ -13,6 +14,7 @@ struct Item {
     label: String,
     act: Act,
     bad: bool,
+    checked: Option<bool>,
 }
 const ROW: f32 = 34.0;
 const GAP: f32 = 9.0;
@@ -30,8 +32,8 @@ pub fn question(st: &State, id: &str) -> String {
     tr("Uninstall {}?").replace("{}", &name)
 }
 fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
-    let i = |glyph, label: &str, act| Some(Item { glyph, label: label.into(), act, bad: false });
-    let bad = |glyph, label: &str, act| Some(Item { glyph, label: label.into(), act, bad: true });
+    let i = |glyph, label: &str, act| Some(Item { glyph, label: label.into(), act, bad: false, checked: None });
+    let bad = |glyph, label: &str, act| Some(Item { glyph, label: label.into(), act, bad: true, checked: None });
     let jump = || {
         let mut task_items = st.jump_actions.iter().map(|action| i(g::WINDOW, &action.title, Act::Jump(action.clone()))).collect::<Vec<_>>();
         if !task_items.is_empty() {
@@ -88,7 +90,7 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
         }
         Menu::Uninstall(id) => {
             // The question comes first, right under the pointer, so a second click hits nothing.
-            let first = Item { glyph: QUESTION, label: question(st, id), act: Act::None, bad: false };
+            let first = Item { glyph: QUESTION, label: question(st, id), act: Act::None, bad: false, checked: None };
             vec![Some(first), None, bad(g::DELETE, tr("Uninstall"), Act::Uninstall(id.clone())), i(g::CLOSE, tr("Cancel"), Act::None)]
         }
         Menu::OverviewDesktop(desktop) => {
@@ -96,6 +98,29 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
             if st.overview.entries.len() > 1 {
                 v.push(bad(g::DELETE, tr("Remove"), Act::Desktop(crate::desktops::Request::Remove(*desktop))));
             }
+            v
+        }
+        Menu::Window(h) => {
+            let options = &st.window_options;
+            let mut v = vec![i(g::LEFT, tr("Snap left"), Act::SnapWindow(*h, false)), i(g::RIGHT, tr("Snap right"), Act::SnapWindow(*h, true))];
+            if options.can_move {
+                v.push(i(g::SCREEN, tr("Move to desktop"), Act::Open(What::Menu(Menu::MoveWindow(*h, options.destinations.clone())))));
+            }
+            if let Some(on) = options.pinned_window {
+                let act = Act::Desktop(Request::EditWindow(*h, WindowEdit::PinWindow(!on)));
+                v.push(Some(Item { glyph: if on { g::CHECK } else { NONE }, label: tr("Show this window on all desktops").into(), act, bad: false, checked: Some(on) }));
+            }
+            if let Some(on) = options.pinned_app {
+                let act = Act::Desktop(Request::EditWindow(*h, WindowEdit::PinApp(!on)));
+                v.push(Some(Item { glyph: if on { g::CHECK } else { NONE }, label: tr("Show windows from this app on all desktops").into(), act, bad: false, checked: Some(on) }));
+            }
+            v.push(None);
+            v.push(bad(g::CLOSE, tr("Close"), Act::CloseWindow(*h)));
+            v
+        }
+        Menu::MoveWindow(h, destinations) => {
+            let mut v: Vec<_> = destinations.iter().map(|(id, name)| i(g::SCREEN, name, Act::Desktop(Request::EditWindow(*h, WindowEdit::Move(Some(*id)))))).collect();
+            v.push(i(g::ADD, tr("New desktop"), Act::Desktop(Request::EditWindow(*h, WindowEdit::Move(None)))));
             v
         }
         Menu::File(path) => {
@@ -178,7 +203,8 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
 pub fn size(st: &State, sh: &Shared, ctx: Ctx, m: &Menu) -> (f32, f32) {
     let v = items(st, ctx.monitor, m);
     let w = v.iter().flatten().map(|i| sh.measure(&i.label, 13.0, if i.glyph == QUESTION { 600 } else { 400 }, None).0 - if i.glyph == QUESTION { 28.0 } else { 0.0 });
-    let w = w.fold(120.0, f32::max).min(320.0);
+    let limit = if matches!(m, Menu::Window(_)) { 400.0 } else { 320.0 };
+    let w = w.fold(120.0, f32::max).min(limit);
     (w.ceil() + 68.0, (height(&v) + 14.0).min(ctx.h - 24.0))
 }
 
@@ -214,7 +240,10 @@ fn draw_rows(ui: &mut Ui, mut a: Rect, rows: Vec<Option<Item>>) {
             ui.text(&i.label, r.inset(11.0, 0.0), 13.0, 600, c.text);
             continue;
         }
-        ui.spot(r, &i.label, 11.0, i.act);
+        let spot = ui.spot(r, &i.label, 11.0, i.act);
+        if let Some(on) = i.checked {
+            spot.role = Role::Toggle(on);
+        }
         let mut q = r.inset(11.0, 0.0);
         let col = if i.bad { c.bad } else { c.text };
         let place = q.cut_left(16.0);
@@ -229,7 +258,7 @@ fn draw_rows(ui: &mut Ui, mut a: Rect, rows: Vec<Option<Item>>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::desktops::{Entry, Request};
+    use crate::desktops::Entry;
 
     fn state() -> State {
         let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
@@ -249,6 +278,29 @@ mod tests {
         let shown = items(&st, 0, &Menu::OverviewDesktop(first));
         assert_eq!(shown.len(), 1);
         assert!(matches!(shown[0].as_ref().unwrap().act, Act::EditDesktopName(target) if target == first));
+    }
+
+    #[test]
+    fn window_menu_targets_the_selected_window_and_desktop() {
+        let mut st = state();
+        let desktop = winvd::get_desktop(2);
+        st.window_options.destinations = vec![(desktop, "Work".into())];
+        st.window_options.can_move = true;
+        st.window_options.pinned_window = Some(false);
+        st.window_options.pinned_app = Some(true);
+        let rows = items(&st, 0, &Menu::Window(42));
+        let rows: Vec<_> = rows.iter().flatten().collect();
+        assert!(matches!(rows[0].act, Act::SnapWindow(42, false)));
+        assert!(matches!(rows[1].act, Act::SnapWindow(42, true)));
+        let Act::Open(What::Menu(m @ Menu::MoveWindow(42, _))) = &rows[2].act else { panic!("Move menu missing") };
+        let move_rows = items(&st, 0, m);
+        assert!(matches!(move_rows[0].as_ref().unwrap().act, Act::Desktop(Request::EditWindow(42, WindowEdit::Move(Some(target)))) if target == desktop));
+        assert!(matches!(move_rows[1].as_ref().unwrap().act, Act::Desktop(Request::EditWindow(42, WindowEdit::Move(None)))));
+        assert!(matches!(rows[3].act, Act::Desktop(Request::EditWindow(42, WindowEdit::PinWindow(true)))));
+        assert_eq!(rows[3].checked, Some(false));
+        assert!(matches!(rows[4].act, Act::Desktop(Request::EditWindow(42, WindowEdit::PinApp(false)))));
+        assert_eq!(rows[4].checked, Some(true));
+        assert!(matches!(rows[5].act, Act::CloseWindow(42)));
     }
 
     #[test]

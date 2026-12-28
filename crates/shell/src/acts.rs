@@ -141,6 +141,15 @@ impl App {
                 self.close(false);
                 wins::activate(h);
             }
+            Act::SnapWindow(h, right) => {
+                if self.st.wins.iter().any(|w| w.hwnd == h) {
+                    self.close(false);
+                    wins::activate(h);
+                    if wins::foreground() != h || !smooth_platform::keys::snap(right) {
+                        self.say(tr("Desktop overview"), tr("That did not work"));
+                    }
+                }
+            }
             Act::ShowDesktop => self.show_desktop(),
             Act::CloseWindow(h) => {
                 wins::close(h);

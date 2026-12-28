@@ -5,6 +5,7 @@ use crate::state::{Field, What};
 use crate::views::topic;
 use smooth_core::{edit::TextBox, i18n::tr};
 use std::sync::mpsc::{channel, Sender};
+use windows_vd::Win32::Foundation::HWND;
 use winvd::Desktop;
 
 #[derive(Clone, Debug)]
@@ -31,6 +32,23 @@ pub enum Request {
     Switch(Desktop),
     Rename(Desktop, String),
     Remove(Desktop),
+    WindowOptions(isize),
+    EditWindow(isize, WindowEdit),
+}
+
+#[derive(Clone, Debug)]
+pub enum WindowEdit {
+    Move(Option<Desktop>),
+    PinWindow(bool),
+    PinApp(bool),
+}
+
+#[derive(Default)]
+pub struct WindowOptions {
+    pub destinations: Vec<(Desktop, String)>,
+    pub pinned_window: Option<bool>,
+    pub pinned_app: Option<bool>,
+    pub can_move: bool,
 }
 
 pub enum Reply {
@@ -38,6 +56,8 @@ pub enum Reply {
     Switched { same_desktop: bool },
     EditFailed,
     Unavailable,
+    WindowOptions(WindowOptions),
+    WindowEdited(Result<Option<Vec<Entry>>, winvd::Error>),
 }
 
 #[derive(Default)]
@@ -75,6 +95,7 @@ impl Overview {
             Reply::Switched { same_desktop } => return Some(same_desktop),
             Reply::EditFailed => {}
             Reply::Unavailable => self.unavailable = true,
+            Reply::WindowOptions(_) | Reply::WindowEdited(_) => {}
         }
         None
     }
@@ -94,6 +115,43 @@ fn list() -> Result<Vec<Entry>, winvd::Error> {
 fn fallback(desktops: &[Desktop], target: Desktop) -> Option<Desktop> {
     let index = desktops.iter().position(|desktop| *desktop == target)?;
     if index > 0 { desktops.get(index - 1) } else { desktops.get(1) }.copied()
+}
+
+fn window_options(h: isize) -> WindowOptions {
+    let hwnd = HWND(h as _);
+    let pinned_window = winvd::is_pinned_window(hwnd).ok();
+    let pinned_app = winvd::is_pinned_app(hwnd).ok();
+    let mut options = WindowOptions { pinned_window, pinned_app, ..Default::default() };
+    if pinned_window == Some(true) || pinned_app == Some(true) {
+        return options;
+    }
+    if let (Ok(entries), Ok(home)) = (list(), winvd::get_desktop_by_window(hwnd)) {
+        options.can_move = entries.iter().any(|entry| entry.desktop == home);
+        if options.can_move {
+            options.destinations = entries.iter().enumerate().filter(|(_, entry)| entry.desktop != home).map(|(i, entry)| (entry.desktop, entry.label(i))).collect();
+        }
+    }
+    options
+}
+
+fn edit_window(h: isize, edit: WindowEdit) -> Result<(), winvd::Error> {
+    let hwnd = HWND(h as _);
+    match edit {
+        WindowEdit::Move(Some(desktop)) => winvd::move_window_to_desktop(desktop, &hwnd),
+        WindowEdit::Move(None) => {
+            let home = winvd::get_desktop_by_window(hwnd)?;
+            let desktop = winvd::create_desktop()?;
+            let moved = winvd::move_window_to_desktop(desktop, &hwnd);
+            if moved.is_err() {
+                let _ = winvd::remove_desktop(desktop, home);
+            }
+            moved
+        }
+        WindowEdit::PinWindow(true) => winvd::pin_window(hwnd),
+        WindowEdit::PinWindow(false) => winvd::unpin_window(hwnd),
+        WindowEdit::PinApp(true) => winvd::pin_app(hwnd),
+        WindowEdit::PinApp(false) => winvd::unpin_app(hwnd),
+    }
 }
 
 fn perform(request: Request) -> Result<Reply, winvd::Error> {
@@ -120,6 +178,8 @@ fn perform(request: Request) -> Result<Reply, winvd::Error> {
             winvd::remove_desktop(desktop, next)?;
             list().map(Reply::Listed)
         }
+        Request::WindowOptions(h) => Ok(Reply::WindowOptions(window_options(h))),
+        Request::EditWindow(h, edit) => Ok(Reply::WindowEdited(edit_window(h, edit).map(|()| list().ok()))),
     }
 }
 
@@ -166,6 +226,12 @@ impl App {
     }
 
     pub fn desktop_request(&mut self, request: Request) {
+        if let Request::EditWindow(h, _) = request {
+            if self.st.wins.iter().any(|w| w.hwnd == h) && self.to.desktops.send((0, request)).is_err() {
+                self.say(tr("Desktop overview"), tr("That did not work"));
+            }
+            return;
+        }
         if self.panel() == Some(&What::Overview) {
             if let Some(ticket) = self.st.overview.begin(&request) {
                 if self.to.desktops.send((ticket, request)).is_err() {
@@ -174,6 +240,19 @@ impl App {
                 self.dirty |= topic::VIEW;
             }
         }
+    }
+
+    pub fn window_desktop_edited(&mut self, result: Result<Option<Vec<Entry>>, winvd::Error>) {
+        match result {
+            Ok(Some(entries)) if self.panel() == Some(&What::Overview) && !self.st.overview.pending => self.st.overview.entries = entries,
+            Err(e) => {
+                eprintln!("Virtual desktop window: {e:?}");
+                self.say(tr("Desktop overview"), tr("That did not work"));
+            }
+            _ => {}
+        }
+        self.windows();
+        self.dirty |= topic::VIEW;
     }
 
     pub fn desktops_answered(&mut self, ticket: u64, reply: Reply) {
@@ -234,6 +313,54 @@ mod tests {
         overview.finish(ticket, Reply::EditFailed);
         assert_eq!(overview.renaming, Some(desktop));
         assert!(overview.begin(&rename).is_some());
+    }
+
+    #[test]
+    #[ignore = "requires Windows Explorer and creates a temporary virtual desktop and window"]
+    fn moves_and_pins_a_temporary_window_using_windows_desktops() {
+        use windows::core::w;
+        use windows::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID;
+        use windows::Win32::UI::WindowsAndMessaging::*;
+
+        let home = winvd::get_current_desktop().unwrap();
+        let window = unsafe {
+            SetCurrentProcessExplicitAppUserModelID(w!("Smooth.Overview.WindowTest")).unwrap();
+            let w = CreateWindowExW(WS_EX_APPWINDOW, w!("STATIC"), w!("Smooth overview temporary test"), WS_OVERLAPPEDWINDOW, 16, 16, 240, 100, None, None, None, None).unwrap();
+            let _ = ShowWindow(w, SW_SHOWNOACTIVATE);
+            w
+        };
+        let test_desktop = winvd::create_desktop().unwrap();
+        let h = window.0 as isize;
+        let hwnd = HWND(window.0);
+        let result = || -> winvd::Result<_> {
+            let options = window_options(h);
+            let has_destination = options.can_move && options.destinations.iter().any(|(id, _)| *id == test_desktop);
+            edit_window(h, WindowEdit::Move(Some(test_desktop)))?;
+            let moved = winvd::is_window_on_desktop(test_desktop, hwnd)?;
+            edit_window(h, WindowEdit::Move(Some(home)))?;
+            edit_window(h, WindowEdit::PinWindow(true))?;
+            let pinned = window_options(h);
+            edit_window(h, WindowEdit::PinWindow(false))?;
+            edit_window(h, WindowEdit::PinApp(true))?;
+            let pinned_app = window_options(h);
+            edit_window(h, WindowEdit::PinApp(false))?;
+            Ok((has_destination, moved, pinned, pinned_app))
+        };
+        let verified = result();
+        if verified.is_err() {
+            let _ = edit_window(h, WindowEdit::PinWindow(false));
+            let _ = edit_window(h, WindowEdit::PinApp(false));
+        }
+        unsafe { DestroyWindow(window).unwrap() };
+        winvd::remove_desktop(test_desktop, home).unwrap();
+
+        let (has_destination, moved, pinned, pinned_app) = verified.unwrap();
+        assert!(has_destination && moved);
+        assert_eq!(pinned.pinned_window, Some(true));
+        assert!(!pinned.can_move);
+        assert_eq!(pinned_app.pinned_app, Some(true));
+        assert!(!pinned_app.can_move);
+        assert_eq!(winvd::get_current_desktop().unwrap(), home);
     }
 
     #[test]

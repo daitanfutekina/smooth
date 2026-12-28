@@ -163,7 +163,7 @@ pub struct App {
     pub to: Services,
     pub screens: Vec<Overlay>,
     pub shown: Shown,
-    jump_list_ticket: u64,
+    menu_ticket: u64,
     pub dirty: u32,
     timers: Vec<(Tick, Instant)>,
     pub unsaved: Unsaved,
@@ -289,7 +289,7 @@ impl App {
             to,
             screens: vec![],
             shown: Shown::default(),
-            jump_list_ticket: 0,
+            menu_ticket: 0,
             dirty: topic::ALL,
             timers: vec![],
             unsaved: Unsaved::default(),
@@ -1000,9 +1000,17 @@ impl App {
             }
             Msg::Notes(e) => self.notes(e),
             Msg::Tray(e) => self.tray(e),
+            Msg::Desktops(ticket, crate::desktops::Reply::WindowOptions(options)) => {
+                if self.menu_ticket == ticket && self.shown.menu.as_ref().is_some_and(|panel| matches!(panel.what, What::Menu(Menu::Window(_)))) {
+                    self.st.window_options = options;
+                    self.focus = None;
+                    self.dirty |= topic::VIEW;
+                }
+            }
+            Msg::Desktops(_, crate::desktops::Reply::WindowEdited(result)) => self.window_desktop_edited(result),
             Msg::Desktops(ticket, reply) => self.desktops_answered(ticket, reply),
             Msg::JumpList(ticket, actions) => {
-                if self.jump_list_ticket == ticket && self.shown.menu.is_some() {
+                if self.menu_ticket == ticket && self.shown.menu.is_some() {
                     self.st.jump_actions = actions;
                     self.focus = None;
                     self.dirty |= topic::VIEW;
@@ -1841,6 +1849,7 @@ impl App {
         if self.shown.menu.take().is_some() {
             self.focus = None;
             self.st.jump_actions.clear();
+            self.st.window_options = Default::default();
             self.dirty |= topic::VIEW;
         }
     }
@@ -1849,8 +1858,9 @@ impl App {
         self.shown.tip = None;
         self.cancel(Tick::Tip);
         self.focus = None;
-        self.jump_list_ticket += 1;
+        self.menu_ticket += 1;
         self.st.jump_actions.clear();
+        self.st.window_options = Default::default();
         if let What::Menu(Menu::App(id) | Menu::StartApp(id)) = &what {
             if !id.starts_with("steam:") {
                 let mut ids = vec![id.clone()];
@@ -1858,8 +1868,11 @@ impl App {
                 ids.extend(wins.clone().map(|w| w.aumid.clone()));
                 ids.extend(self.st.app(id).map(|app| app.target.clone()));
                 ids.extend(wins.map(|w| w.exe.clone()));
-                jobs::jump_list(&self.link, self.jump_list_ticket, ids);
+                jobs::jump_list(&self.link, self.menu_ticket, ids);
             }
+        }
+        if let What::Menu(Menu::Window(h)) = &what {
+            let _ = self.to.desktops.send((self.menu_ticket, crate::desktops::Request::WindowOptions(*h)));
         }
         self.shown.menu = Some(Panel { what, monitor, from: rect(x, y, 0.0, 0.0) });
         self.dirty |= topic::VIEW;

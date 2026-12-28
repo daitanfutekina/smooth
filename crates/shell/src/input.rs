@@ -272,6 +272,10 @@ impl App {
     /// Tooltips, and pictures of an app's windows when pointing at it.
     fn previews(&mut self, hit: Option<(isize, Slot, Option<Place>)>, spot: Option<(Act, Option<String>)>) {
         self.hide_tip();
+        if self.soft && self.shown.menu.as_ref().is_some_and(|p| matches!(p.what, What::Menu(Menu::Window(_) | Menu::MoveWindow(..)))) {
+            self.cancel(Tick::Unhover);
+            return;
+        }
         // Whoever has just called the bar is still looking for something, not pointing at it.
         let calling = self.revealed.is_some() && self.screens.iter().any(|s| self.at_edge(s));
         let rest = if calling { 1000 } else { 450 };
